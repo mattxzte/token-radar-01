@@ -1,185 +1,266 @@
-// Token Launch Radar v2 — dashboard app (static, no network).
+// Token Launch Radar — dashboard logic.
 //
-// Reads window.RADAR (written by main.ts as data.js beside this page): the summary and
-// every board row with its implied value, model factors, risk flags and farm plan. Renders
-// the sortable, filterable board and a detail view for every protocol. Hash routes:
-//   #/protocol/<slug>  open that protocol's detail view
-//   #watchlist          watchlist only
-//   #cat=<category>     filter to a category
-(function () {
-  'use strict';
-  var DATA = window.RADAR;
-  if (!DATA || !Array.isArray(DATA.rows)) {
-    document.getElementById('rows').innerHTML =
-      '<tr><td colspan="10">No radar data found: data.js did not load.</td></tr>';
-    return;
-  }
-  var rows = DATA.rows;
-  var summary = DATA.summary;
+// The data file holds one compact array per protocol. A row array reads, in
+// order: slug, name, category index, chain indices, TVL in dollars, seven
+// day change in per cent (or null), tenure in years (or null), peer
+// multiple, growth factor, tenure factor, implied value in dollars, rank,
+// watchlist flag (1 or 0), peer count, peer basis code (0 same category
+// and TVL band, 1 same category, 2 TVL band, 3 every protocol).
 
-  // ---------- formatting ----------
-  function fmtUsd(n) {
-    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
-    return '$' + n;
-  }
-  function fmtPct(v) {
-    if (v === null || v === undefined) return '—';
-    return (v > 0 ? '+' : '') + v.toFixed(1) + '%';
-  }
-  function fmtAge(days) {
-    if (days >= 365) return (days / 365).toFixed(1) + 'y';
-    return days + 'd';
-  }
-  function esc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
-  // ---------- state ----------
-  var state = { q: '', cat: '', chain: '', floor: 0, sort: 'rank', watchOnly: false, selected: null };
-  var sortKeys = {
-    rank: function (a, b) { return a.rank - b.rank; },
-    value: function (a, b) { return b.implied_value_usd - a.implied_value_usd; },
-    tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
-    chg: function (a, b) { return (b.change_7d || 0) - (a.change_7d || 0); },
-    age: function (a, b) { return b.age_days - a.age_days; },
+// Turn one compact row array into a named object the page can read.
+function decodeRow(a, data) {
+  return {
+    slug: a[0],
+    name: a[1],
+    category: data.categories[a[2]],
+    chains: a[3].map((i) => data.chains[i]),
+    tvl: a[4],
+    change7d: a[5],
+    tenureYears: a[6],
+    peerMultiple: a[7],
+    growthFactor: a[8],
+    tenureFactor: a[9],
+    implied: a[10],
+    rank: a[11],
+    watchlist: a[12] === 1,
+    peerCount: a[13],
+    peerBasis: a[14],
   };
+}
 
-  // ---------- header stats ----------
-  document.getElementById('asOf').textContent = summary.as_of;
-  document.getElementById('stats').innerHTML =
-    '<div><dt>Protocols ranked</dt><dd><b>' + rows.length + '</b></dd></div>' +
-    '<div><dt>Watchlist</dt><dd><b>' + summary.watchlist + '</b></dd></div>' +
-    '<div><dt>Total implied value</dt><dd>' + fmtUsd(summary.total_implied_usd) + '</dd></div>' +
-    '<div><dt>Median peer multiple</dt><dd>' + summary.global_multiple.toFixed(3) + '&times;</dd></div>' +
-    '<div><dt>Median TVL</dt><dd>' + fmtUsd(summary.median_tvl_usd) + '</dd></div>';
+// Plain words for a peer basis code, so the reader sees what the multiple
+// was measured against.
+function peerBasisText(code, count) {
+  if (code === 0) return count + ' token-bearing peers in the same category and TVL band';
+  if (code === 1) return count + ' token-bearing peers in the same category';
+  if (code === 2) return count + ' token-bearing peers in a similar TVL band';
+  return count + ' token-bearing peers across all categories';
+}
 
-  // ---------- filter controls ----------
-  var catSel = document.getElementById('cat');
-  var chainSel = document.getElementById('chain');
-  var cats = [], chains = [];
-  rows.forEach(function (r) {
-    if (cats.indexOf(r.category) < 0) cats.push(r.category);
-    r.chains.forEach(function (c) { if (chains.indexOf(c) < 0) chains.push(c); });
+// Recompute the implied value from the row's own stored components.
+// This is the same multiplication the entrypoint ran: TVL times the peer
+// multiple, times the growth tilt, times the tenure premium.
+function valueFromComponents(row) {
+  return Math.round(row.tvl * row.peerMultiple * row.growthFactor * row.tenureFactor);
+}
+
+function formatUsd(value) {
+  return '$' + Math.round(value).toLocaleString('en-US');
+}
+
+function formatShortUsd(value) {
+  if (value >= 1e9) return '$' + (value / 1e9).toFixed(2) + 'B';
+  if (value >= 1e6) return '$' + (value / 1e6).toFixed(1) + 'M';
+  if (value >= 1e3) return '$' + (value / 1e3).toFixed(1) + 'K';
+  return '$' + String(Math.round(value));
+}
+
+function formatPct(value) {
+  if (value === null || value === undefined) return '—';
+  const sign = value > 0 ? '+' : '';
+  return sign + value.toFixed(1) + '%';
+}
+
+function formatYears(value) {
+  if (value === null || value === undefined) return '—';
+  if (value < 1) return Math.round(value * 12) + ' mo';
+  return value.toFixed(1) + ' yr';
+}
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+const data = window.TOKEN_RADAR_DATA;
+const rows = data.rows.map((a) => decodeRow(a, data));
+const bySlug = new Map(rows.map((r) => [r.slug, r]));
+
+const els = {
+  q: document.getElementById('q'),
+  cat: document.getElementById('f-cat'),
+  chain: document.getElementById('f-chain'),
+  status: document.getElementById('f-status'),
+  sort: document.getElementById('f-sort'),
+  count: document.getElementById('count'),
+  tbody: document.getElementById('rows'),
+  detail: document.getElementById('detail'),
+};
+
+document.getElementById('stat-rows').textContent = rows.length + ' protocols';
+document.getElementById('stat-watch').textContent =
+  rows.filter((r) => r.watchlist).length + ' on the watchlist';
+document.getElementById('stat-date').textContent = 'Snapshot ' + data.asOf;
+
+for (const c of data.categories) els.cat.appendChild(el('option', c, ''));
+for (const c of data.chains) els.chain.appendChild(el('option', c, ''));
+
+// Keep only the rows the current filters allow, then order them.
+function applyFilters() {
+  const q = els.q.value.trim().toLowerCase();
+  const cat = els.cat.value;
+  const chain = els.chain.value;
+  const status = els.status.value;
+  let out = rows.filter((r) => {
+    if (q && r.name.toLowerCase().indexOf(q) === -1 && r.slug.indexOf(q) === -1) return false;
+    if (cat && r.category !== cat) return false;
+    if (chain && r.chains.indexOf(chain) === -1) return false;
+    if (status === 'watchlist' && !r.watchlist) return false;
+    if (status === 'below' && r.watchlist) return false;
+    return true;
   });
-  cats.sort().forEach(function (c) { catSel.add(new Option(c, c)); });
-  chains.sort().forEach(function (c) { chainSel.add(new Option(c, c)); });
+  const sort = els.sort.value;
+  const by = {
+    implied: (a, b) => b.implied - a.implied,
+    tvl: (a, b) => b.tvl - a.tvl,
+    growth: (a, b) => (b.change7d ?? -1e9) - (a.change7d ?? -1e9),
+    tenure: (a, b) => (b.tenureYears ?? -1) - (a.tenureYears ?? -1),
+    name: (a, b) => (a.name < b.name ? -1 : 1),
+  };
+  out = out.slice().sort(by[sort] || by.implied);
+  return out;
+}
 
-  function filtered() {
-    var q = state.q.trim().toLowerCase();
-    var list = rows.filter(function (r) {
-      if (state.watchOnly && !r.watchlist) return false;
-      if (state.cat && r.category !== state.cat) return false;
-      if (state.chain && r.chains.indexOf(state.chain) < 0) return false;
-      if (r.tvl_usd < state.floor) return false;
-      if (q && r.name.toLowerCase().indexOf(q) < 0 && r.slug.toLowerCase().indexOf(q) < 0) return false;
-      return true;
-    });
-    return list.sort(sortKeys[state.sort] || sortKeys.rank);
+function renderBoard() {
+  const list = applyFilters();
+  els.tbody.innerHTML = '';
+  for (const r of list) {
+    const tr = document.createElement('tr');
+    if (selectedSlug === r.slug) tr.className = 'selected';
+    tr.appendChild(el('td', String(r.rank), 'num rank'));
+    const nameCell = document.createElement('td');
+    nameCell.appendChild(el('span', r.name, 'name'));
+    if (r.watchlist) nameCell.appendChild(el('span', 'Watchlist', 'badge'));
+    nameCell.appendChild(document.createElement('br'));
+    nameCell.appendChild(el('span', r.slug, 'slug'));
+    tr.appendChild(nameCell);
+    tr.appendChild(el('td', r.category));
+    tr.appendChild(el('td', r.chains.join(', ')));
+    tr.appendChild(el('td', formatShortUsd(r.tvl), 'num'));
+    const chg = el('td', formatPct(r.change7d), 'num');
+    if (r.change7d !== null && r.change7d > 0) chg.className = 'num up';
+    if (r.change7d !== null && r.change7d < 0) chg.className = 'num down';
+    tr.appendChild(chg);
+    tr.appendChild(el('td', formatYears(r.tenureYears), 'num'));
+    tr.appendChild(el('td', formatUsd(r.implied), 'num'));
+    tr.addEventListener('click', () => showDetail(r.slug, true));
+    els.tbody.appendChild(tr);
   }
+  els.count.textContent = 'Showing ' + list.length + ' of ' + rows.length + ' protocols';
+}
 
-  // ---------- board ----------
-  var tbody = document.getElementById('rows');
-  function renderBoard() {
-    var list = filtered();
-    document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' shown';
-    document.getElementById('empty').hidden = list.length > 0;
-    tbody.innerHTML = list.map(function (r) {
-      var chg = r.change_7d === null ? '<td class="num">—</td>'
-        : '<td class="num ' + (r.change_7d < 0 ? 'neg' : 'pos') + '">' + fmtPct(r.change_7d) + '</td>';
-      var flags = r.risk_flags.length
-        ? '<span class="flag">' + esc(r.risk_flags[0]) + (r.risk_flags.length > 1 ? ' (+' + (r.risk_flags.length - 1) + ')' : '') + '</span>'
-        : '<span class="flag ok">—</span>';
-      var badge = r.watchlist
-        ? '<span class="badge watch">&#9733; Watchlist</span>'
-        : (r.tvl_usd < summary.floor_usd ? '<span class="badge early">Early find</span>' : '');
-      return '<tr data-slug="' + esc(r.slug) + '" class="' + (r.watchlist ? 'watch' : '') + (state.selected === r.slug ? ' sel' : '') + '">' +
-        '<td class="num">' + (r.watchlist ? '<span class="star">&#9733;</span> ' : '') + r.rank + '</td>' +
-        '<td><b>' + esc(r.name) + '</b>' + badge + '</td>' +
-        '<td>' + esc(r.category) + '</td>' +
-        '<td>' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
-        '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>' + chg +
-        '<td class="num">' + fmtAge(r.age_days) + '</td>' +
-        '<td class="num"><b>' + fmtUsd(r.implied_value_usd) + '</b></td>' +
-        '<td class="num">' + r.peer_multiple.toFixed(3) + '&times;</td>' +
-        '<td>' + flags + '</td></tr>';
-    }).join('');
-  }
+let selectedSlug = null;
 
-  // ---------- detail view ----------
-  var detail = document.getElementById('detail');
-  function renderDetail() {
-    var r = null;
-    for (var i = 0; i < rows.length; i++) if (rows[i].slug === state.selected) { r = rows[i]; break; }
-    if (!r) { detail.hidden = true; detail.innerHTML = ''; return; }
-    var flags = r.risk_flags.length
-      ? '<h3>Risk flags</h3><ul class="flags">' + r.risk_flags.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>'
-      : '<h3>Risk flags</h3><p class="flag ok">None flagged.</p>';
-    detail.innerHTML =
-      '<a class="back" href="#board">&larr; Back to the board</a>' +
-      '<h2>' + esc(r.name) + ' <span class="badge watch">' + (r.watchlist ? '&#9733; Watchlist' : 'Rank #' + r.rank) + '</span></h2>' +
-      '<p class="sub">' + esc(r.category) + ' &middot; ' + esc(r.chains.join(', ')) + ' &middot; tracked since ' +
-      (r.listed_at || 'unknown') + ' (' + fmtAge(r.age_days) + ') &middot; ' +
-      (r.watchlist ? 'on the watchlist' : 'below the watchlist floor — an early find') + '</p>' +
-      '<div class="model">' +
-      '<div><dt>Implied value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>' +
-      '<div><dt>TVL</dt><dd>' + fmtUsd(r.tvl_usd) + '<small>' + fmtPct(r.change_7d) + ' in 7 days</small></dd></div>' +
-      '<div><dt>Peer multiple</dt><dd>' + r.peer_multiple.toFixed(3) + '&times;<small>median mcap/TVL of its category&rsquo;s tokens</small></dd></div>' +
-      '<div><dt>Momentum</dt><dd>' + r.momentum.toFixed(2) + '&times;<small>from the 7-day change</small></dd></div>' +
-      '<div><dt>Age factor</dt><dd>' + r.age_factor.toFixed(2) + '&times;<small>' + fmtAge(r.age_days) + ' with no token</small></dd></div>' +
-      '<div><dt>Reach</dt><dd>' + r.breadth_factor.toFixed(2) + '&times;<small>' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + '</small></dd></div>' +
-      '</div>' +
-      '<p class="note">Implied value = TVL &times; peer multiple &times; momentum &times; age &times; reach. ' +
-      'This radar&rsquo;s own claim from the snapshot&rsquo;s figures — ' + esc(r.name) + ' records no token, which is the record, not proof it has none.</p>' +
-      flags +
-      '<h3>How to farm it — six steps</h3><ol class="steps">' +
-      r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
-    detail.hidden = false;
-  }
-
-  function render() { renderBoard(); renderDetail(); }
-
-  // ---------- events ----------
-  document.getElementById('q').addEventListener('input', function (e) { state.q = e.target.value; renderBoard(); });
-  catSel.addEventListener('change', function (e) { state.cat = e.target.value; renderBoard(); });
-  chainSel.addEventListener('change', function (e) { state.chain = e.target.value; renderBoard(); });
-  document.getElementById('floor').addEventListener('change', function (e) { state.floor = +e.target.value; renderBoard(); });
-  document.getElementById('sort').addEventListener('change', function (e) { state.sort = e.target.value; renderBoard(); });
-  document.getElementById('watchOnly').addEventListener('change', function (e) { state.watchOnly = e.target.checked; renderBoard(); });
-  tbody.addEventListener('click', function (e) {
-    var tr = e.target.closest('tr[data-slug]');
-    if (!tr) return;
-    location.hash = '#/protocol/' + tr.getAttribute('data-slug');
-  });
-  document.querySelectorAll('th[data-k]').forEach(function (th) {
-    th.addEventListener('click', function () {
-      var k = th.getAttribute('data-k');
-      if (k === 'name') { state.sort = 'rank'; }
-      else if (sortKeys[k]) { state.sort = k; }
-      else return;
-      document.getElementById('sort').value = state.sort;
-      renderBoard();
-    });
+// The detail view for one protocol: its figures, the arithmetic behind its
+// rank, and the five concrete steps to farm it. When the reader opens it
+// from a row click, the page scrolls it into view; when it opens from a
+// link, it already sits above the board, so no scroll is needed.
+function showDetail(slug, scroll) {
+  const r = bySlug.get(slug);
+  if (!r) return;
+  selectedSlug = slug;
+  const farm = window.TokenRadarFarm;
+  const steps = farm.farmStepsFor({
+    name: r.name,
+    category: r.category,
+    chain: r.chains[0] || 'Ethereum',
+    tvlText: formatShortUsd(r.tvl),
   });
 
-  // ---------- hash routing ----------
-  function applyHash() {
-    var h = location.hash || '';
-    state.selected = null;
-    var m = h.match(/^#\/protocol\/([A-Za-z0-9._-]+)$/);
-    if (m) { state.selected = m[1]; render(); window.scrollTo(0, Math.max(0, detail.offsetTop - 12)); return; }
-    if (h === '#watchlist') {
-      state.watchOnly = true;
-      document.getElementById('watchOnly').checked = true;
-    }
-    var cm = h.match(/^#cat=(.+)$/);
-    if (cm) {
-      var c = decodeURIComponent(cm[1]);
-      if (cats.indexOf(c) >= 0) { state.cat = c; catSel.value = c; }
-    }
-    render();
+  document.getElementById('d-name').textContent = '#' + r.rank + ' ' + r.name;
+  document.getElementById('d-sub').textContent =
+    r.slug + ' · ' + r.category + ' · ' + r.chains.join(', ') +
+    (r.watchlist ? ' · on the watchlist' : ' · below the watchlist floor') +
+    ' · records no token';
+
+  const figures = document.getElementById('d-figures');
+  figures.innerHTML = '';
+  const figure = (label, value) => {
+    const box = document.createElement('div');
+    box.appendChild(el('dt', label));
+    box.appendChild(el('dd', value));
+    figures.appendChild(box);
+  };
+  figure('TVL', formatUsd(r.tvl));
+  figure('7-day change', formatPct(r.change7d));
+  figure('Tenure, no token', formatYears(r.tenureYears));
+  figure('Peer multiple', '×' + r.peerMultiple.toFixed(3));
+  figure('Implied value', formatUsd(r.implied));
+
+  document.getElementById('d-why').textContent =
+    r.name + ' ranks #' + r.rank + ' because its TVL of ' + formatUsd(r.tvl) +
+    ' times a peer multiple of ×' + r.peerMultiple.toFixed(3) + ' (' +
+    peerBasisText(r.peerBasis, r.peerCount) + '), tilted by ' +
+    (r.change7d === null ? 'no reported seven-day change' : 'seven-day growth of ' + formatPct(r.change7d)) +
+    ' and by ' + formatYears(r.tenureYears) + ' listed with no token, gives an implied value of ' +
+    formatUsd(r.implied) + '.';
+
+  const table = document.getElementById('d-breakdown');
+  table.innerHTML = '';
+  const line = (label, value, total) => {
+    const tr = document.createElement('tr');
+    if (total) tr.className = 'total';
+    tr.appendChild(el('td', label));
+    tr.appendChild(el('td', value));
+    table.appendChild(tr);
+  };
+  line('TVL', formatUsd(r.tvl));
+  line('Peer multiple (' + peerBasisText(r.peerBasis, r.peerCount) + ')', '×' + r.peerMultiple.toFixed(3));
+  line('Growth tilt (7-day ' + formatPct(r.change7d) + ', damped)', '×' + r.growthFactor.toFixed(2));
+  line('Tenure premium (' + formatYears(r.tenureYears) + ' with no token)', '×' + r.tenureFactor.toFixed(2));
+  line('Implied value', formatUsd(valueFromComponents(r)), true);
+
+  const list = document.getElementById('d-steps');
+  list.innerHTML = '';
+  for (const step of steps) list.appendChild(el('li', step));
+
+  els.detail.hidden = false;
+  renderBoard();
+  if (scroll) document.getElementById('detail').scrollIntoView({ block: 'nearest' });
+  writeHash();
+}
+
+function hideDetail() {
+  selectedSlug = null;
+  els.detail.hidden = true;
+  renderBoard();
+  writeHash();
+}
+
+document.getElementById('d-close').addEventListener('click', hideDetail);
+
+function writeHash() {
+  const parts = [];
+  if (selectedSlug) parts.push('detail=' + encodeURIComponent(selectedSlug));
+  if (els.cat.value) parts.push('cat=' + encodeURIComponent(els.cat.value));
+  if (els.status.value) parts.push('status=' + encodeURIComponent(els.status.value));
+  history.replaceState(null, '', parts.length ? '#' + parts.join('&') : '#');
+}
+
+// A link can open the board filtered, or straight into one protocol's
+// detail view, so a screenshot can show each state on its own.
+function readHash() {
+  const hash = location.hash.replace(/^#/, '');
+  if (!hash) return;
+  for (const part of hash.split('&')) {
+    const [key, value] = part.split('=');
+    const decoded = decodeURIComponent(value || '');
+    if (key === 'detail') selectedSlug = decoded;
+    if (key === 'cat') els.cat.value = decoded;
+    if (key === 'status') els.status.value = decoded;
+    if (key === 'q') els.q.value = decoded;
   }
-  window.addEventListener('hashchange', applyHash);
-  applyHash();
-})();
+}
+
+for (const control of [els.q, els.cat, els.chain, els.status, els.sort]) {
+  control.addEventListener(control === els.q ? 'input' : 'change', () => {
+    renderBoard();
+    writeHash();
+  });
+}
+
+readHash();
+renderBoard();
+if (selectedSlug) showDetail(selectedSlug, false);

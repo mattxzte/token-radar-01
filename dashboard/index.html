@@ -1,91 +1,103 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — which pre-token protocol is worth farming next</title>
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <p class="kicker">TOKEN LAUNCH RADAR &middot; FROZEN SNAPSHOT <span id="asOf">&mdash;</span></p>
-    <h1>Which pre-token protocol is worth farming next?</h1>
-    <p class="lede">Every protocol in the snapshot that records no token, ranked by what its launch
-    would be worth &mdash; priced the way its own category&rsquo;s tokens trade today &mdash; with a
-    farm plan for each one. Implied values are this radar&rsquo;s own claim, never a promise.</p>
-    <dl class="stats" id="stats"></dl>
+<header class="masthead">
+  <div>
+    <h1>Token Launch Radar</h1>
+    <p class="tagline">Pre-token protocols, ranked by what a token would be worth if the record stood as it is.</p>
+  </div>
+  <div class="masthead-meta">
+    <span id="stat-rows">— protocols</span>
+    <span id="stat-watch">— on the watchlist</span>
+    <span id="stat-date">Snapshot —</span>
   </div>
 </header>
 
-<main class="wrap">
-  <section class="method" id="method">
-    <h2>How the radar prices a launch</h2>
-    <ol>
-      <li><b>Peer multiple.</b> For each category, the median market-cap-per-TVL of the protocols
-      in that category whose token already trades (shrunk toward the global median when a category
-      has few peers). A protocol is priced the way its own category&rsquo;s tokens are priced.</li>
-      <li><b>Base value.</b> TVL &times; peer multiple.</li>
-      <li><b>Momentum.</b> The 7-day TVL change, clamped to &minus;50%…+200%, moves the value
-      by up to +80% or &minus;20%.</li>
-      <li><b>Age.</b> How long the protocol has run with no token adds up to +10% over five years.</li>
-      <li><b>Reach.</b> Protocols live on three or more chains earn a small premium.</li>
-    </ol>
-    <p class="note">A protocol &ldquo;records no token&rdquo; when DefiLlama&rsquo;s record carries no
-    token for it &mdash; that is the record, not proof it has none. Wrapped, staked and bridged
-    products of tokens that already trade are left out, as are versioned copies.</p>
-  </section>
+<section class="method">
+  <strong>How a rank is earned.</strong>
+  Implied value = TVL × peer multiple × growth tilt × tenure premium.
+  The peer multiple is the median market-cap-to-TVL ratio of token-bearing
+  protocols in the same category and TVL band. Growth is the seven-day TVL
+  change, damped. Tenure is how long the protocol has run with no token,
+  capped at four years. Nothing here is a prediction that a token launches.
+</section>
 
-  <section class="controls" aria-label="Filters">
-    <input id="q" type="search" placeholder="Search name or slug&hellip;" autocomplete="off">
-    <select id="cat" aria-label="Category"><option value="">All categories</option></select>
-    <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
-    <select id="floor" aria-label="Size">
-      <option value="0">Any size</option>
-      <option value="50000000">&ge; $50M TVL (watchlist floor)</option>
-      <option value="10000000">&ge; $10M TVL</option>
+<section class="controls" aria-label="Filters">
+  <label>Search <input id="q" type="search" placeholder="Protocol name or slug" autocomplete="off"></label>
+  <label>Category
+    <select id="f-cat"><option value="">All categories</option></select>
+  </label>
+  <label>Chain
+    <select id="f-chain"><option value="">All chains</option></select>
+  </label>
+  <label>Status
+    <select id="f-status">
+      <option value="">All pre-token</option>
+      <option value="watchlist">Watchlist only</option>
+      <option value="below">Below the floor</option>
     </select>
-    <select id="sort" aria-label="Sort">
-      <option value="rank">Sort: rank</option>
-      <option value="value">Sort: implied value</option>
-      <option value="tvl">Sort: TVL</option>
-      <option value="chg">Sort: 7-day change</option>
-      <option value="age">Sort: age</option>
+  </label>
+  <label>Sort by
+    <select id="f-sort">
+      <option value="implied">Implied value</option>
+      <option value="tvl">TVL</option>
+      <option value="growth">7-day growth</option>
+      <option value="tenure">Tenure</option>
+      <option value="name">Name</option>
     </select>
-    <label class="watch"><input id="watchOnly" type="checkbox"> Watchlist only</label>
-    <span class="count" id="count"></span>
+  </label>
+  <span id="count" class="count"></span>
+</section>
+
+<main>
+  <section id="detail" class="detail" hidden>
+    <div class="detail-head">
+      <div>
+        <h2 id="d-name">—</h2>
+        <p id="d-sub" class="muted">—</p>
+      </div>
+      <button id="d-close" type="button">Close</button>
+    </div>
+    <dl class="figures" id="d-figures"></dl>
+    <h3>Why this rank</h3>
+    <p id="d-why" class="why"></p>
+    <table class="breakdown" id="d-breakdown"></table>
+    <h3>Farm plan</h3>
+    <ol id="d-steps" class="steps"></ol>
   </section>
 
-  <section id="detail" class="detail" hidden></section>
-
-  <section class="board">
-    <table id="board">
-      <thead><tr>
-        <th data-k="rank">#</th>
-        <th data-k="name">Protocol</th>
-        <th data-k="category">Category</th>
-        <th data-k="chains">Chains</th>
-        <th data-k="tvl_usd">TVL</th>
-        <th data-k="change_7d">7d</th>
-        <th data-k="age_days">Age</th>
-        <th data-k="implied_value_usd">Implied value</th>
-        <th data-k="peer_multiple">Peer &times;</th>
-        <th>Flags</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <p class="empty" id="empty" hidden>No protocol matches these filters.</p>
-  </section>
-
-  <footer>
-    <p>Data: a frozen DefiLlama snapshot of 758 protocols at or above $5M of TVL, fetched
-    2026-11-14. The board covers all 198 protocols that record no token and are not a wrapped,
-    staked or bridged product &mdash; the 40-protocol watchlist plus 158 early finds below the
-    $50M floor. Ranks and implied values are this radar&rsquo;s model, computed from the snapshot
-    alone; nothing here is financial advice.</p>
-  </footer>
+  <table id="board">
+    <thead>
+      <tr>
+        <th class="num">Rank</th>
+        <th>Protocol</th>
+        <th>Category</th>
+        <th>Chains</th>
+        <th class="num">TVL</th>
+        <th class="num">7-day</th>
+        <th class="num">Tenure</th>
+        <th class="num">Implied value</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
 </main>
-<script src="../data.js"></script>
+
+<footer>
+  <p>Every row records no token in the snapshot; a protocol may still hold a
+  token its record does not carry. Values are the radar's own claim, from the
+  snapshot's figures alone. Snapshot: DefiLlama protocols fetch, 2026-11-14.
+  Watchlist floor $50,000,000.</p>
+</footer>
+
+<script src="data.js"></script>
+<script src="farm.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
